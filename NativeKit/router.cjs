@@ -47,13 +47,15 @@ function createRouter(web,run=music,changed=()=>{},now=Date.now){
   }
   // A renderer that has lost its player stops requesting playbackStatus.
   // Reattach to a live queue without issuing any transport command.
-  function reconnect(attached,allowed){
+  function reconnect(attached,allowed,pausedPid){
     return serial(async()=>{
       if(!enabled||isWeb||active&&!active.follow||!allowed())return null
       if(active?.pending!=null&&now()-active.pending<7000)return null
       if(lastPoll!==null&&now()-lastPoll<(attached?6000:1400))return null
       const s=await run({op:'status'})
-      if(!s.pid||!s.title||s.state!=='playing'||!enabled||!allowed())return null
+      // On cold start the same paused song may be displayed only after Music confirms its identity.
+      const samePaused=!active&&s.state==='paused'&&s.pid===pausedPid
+      if(!s.pid||!s.title||(!samePaused&&s.state!=='playing')||!enabled||!allowed())return null
       return stage(s)
     })
   }
@@ -112,7 +114,7 @@ function createRouter(web,run=music,changed=()=>{},now=Date.now){
     if(!active){const {macNext,...args}=p;return web.request(op,args)}
     const a=active
     if(op==='playbackStatus'){
-      const s=await run({op:'status'}).catch(()=>({state:'changing'}))
+      const s=await run({op:'status',knownPid:a.pending==null&&a.title&&a.durationMs>0?a.pid:undefined}).catch(()=>({state:'changing'}))
       if(s.pid)lastPoll=now()
       if(s.pid&&s.pid!==a.pid){
         if(a.follow){

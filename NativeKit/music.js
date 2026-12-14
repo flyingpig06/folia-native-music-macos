@@ -1,12 +1,16 @@
 // Fixed JXA command dispatcher. Arguments are JSON data, never evaluated as code.
 function run(argv) {
   const m=Application("com.apple.Music"), a=JSON.parse(argv[0])
-  function status(){
+  function status(knownPid){
     if(!m.running())return {state:"closed"}
     const state=m.playerState()
     if(state==="stopped")return {state}
     try{
       const t=m.currentTrack,pid=t.persistentID()
+      if(pid&&pid===knownPid){
+        const positionMs=Math.max(0,Math.round(m.playerPosition()*1000))
+        return t.persistentID()===pid?{state,pid,positionMs}:{state:"changing"}
+      }
       const data={state,pid,title:t.name(),artist:t.artist()||"",album:t.album()||"",
         durationMs:Math.round((t.duration()||0)*1000),positionMs:Math.max(0,Math.round(m.playerPosition()*1000))}
       return pid && t.persistentID()===pid ? data : {state:"changing"}
@@ -21,7 +25,7 @@ function run(argv) {
     return status()
   }
   function processCommand(){
-    if(a.op==="status")return status()
+    if(a.op==="status")return status(a.knownPid)
     if(a.op==="diagnose"){
       if(!m.running())return {state:"closed"}
       return {state:m.playerState(),airplay:m.airplayEnabled(),shuffle:m.shuffleEnabled(),repeat:m.songRepeat()}

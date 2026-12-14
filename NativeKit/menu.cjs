@@ -6,6 +6,7 @@ module.exports=function install(api,client){
   let mode='就绪',menu=null,closed=false
   let saved={}
   try{saved=JSON.parse(fs.readFileSync(pref,'utf8'))||{}}catch{}
+  let savedOK=true
   let auto=saved.autoReconnect!==false,following=saved.following
   const router=createRouter(client,music,(s,follow)=>{
     mode=s
@@ -22,7 +23,14 @@ module.exports=function install(api,client){
     try{
       fs.writeFileSync(pref+'.tmp',JSON.stringify({enabled:router.enabled,autoReconnect:auto,following}))
       fs.renameSync(pref+'.tmp',pref)
-    }catch{console.warn('[MacMusic] cannot save playback preferences')}
+      savedOK=true
+    }catch{savedOK=false;console.warn('[MacMusic] cannot save playback preferences')}
+  }
+  const settings=()=>({enabled:router.enabled,autoReconnect:auto,following,saved:savedOK})
+  function saveAuto(enabled){
+    auto=enabled
+    persist()
+    refresh()
   }
   function save(enabled){
     router.setEnabled(enabled)
@@ -83,19 +91,24 @@ module.exports=function install(api,client){
         {label:'点歌仅使用网页播放',type:'radio',click:()=>save(false)},
         {type:'separator'},
         {label:'播放与过渡状态…',click:diagnose},
-        {label:'自动恢复上次跟随',type:'checkbox',checked:auto,click:item=>{
-          auto=item.checked
-          persist()
-          refresh()
-        }}
+        {label:'自动恢复上次跟随',type:'checkbox',checked:auto,click:item=>saveAuto(item.checked)}
       ]
       entries.forEach(x=>sub.append(new MenuItem(x)))
     }
     sub.items[0].label='当前 · '+mode
     sub.items[4].enabled=sub.items[5].enabled=!!router.current?.follow
     sub.items[router.enabled?7:8].checked=true
+    sub.items[11].checked=auto
     Menu.setApplicationMenu(root)
+    api.rpc.send('macSettings',settings())
   }
+  api.rpc.handle('macConfig',change=>{
+    if(!closed&&typeof change?.value==='boolean'){
+      if(change.key==='enabled')save(change.value)
+      if(change.key==='autoReconnect')saveAuto(change.value)
+    }
+    return settings()
+  })
   api.rpc.handle('macArt',pid=>router.current?.pid===pid?require('./artwork.cjs')(pid):null)
   api.rpc.handle('macSkip',op=>{if(router.current?.follow&&['next','previous'].includes(op))return follow(op)})
   api.rpc.handle('macReconnect',async state=>{
@@ -104,7 +117,7 @@ module.exports=function install(api,client){
     const allowed=()=>!closed&&auto&&router.enabled&&
       (following===true||(following===undefined&&state?.restored===true))
     if(!allowed())return null
-    try{return await router.reconnect(state?.attached===true,allowed)}
+    try{return await router.reconnect(state?.attached===true,allowed,state?.pausedPid)}
     catch{return null}
   })
   refresh()

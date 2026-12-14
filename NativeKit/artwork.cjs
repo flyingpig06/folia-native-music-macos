@@ -11,10 +11,28 @@ tell application "Music"
   return rawImage
 end tell
 end run`
-const cache=new Map()
+// Session-only LRU. Keep the encoded payload bounded and share concurrent reads.
+const cache=new Map(),loading=new Map()
+const budget=8*1024*1024
+let size=0
+function evict(pid){
+ const old=cache.get(pid)
+ if(old){size-=old.url.length;cache.delete(pid)}
+}
 module.exports=function artwork(pid){
  if(!/^[0-9a-f]{16}$/i.test(pid))return null
- if(cache.has(pid))return cache.get(pid)
+ const hit=cache.get(pid)
+ if(hit&&hit.expires>Date.now()){
+   cache.delete(pid);cache.set(pid,hit)
+   return hit.url
+ }
+ evict(pid)
+ if(loading.has(pid))return loading.get(pid)
+ const request=readArtwork(pid).finally(()=>loading.delete(pid))
+ loading.set(pid,request)
+ return request
+}
+function readArtwork(pid){
  return new Promise(resolve=>execFile('/usr/bin/osascript',['-e',script,pid],{maxBuffer:22*1024*1024,timeout:5500},(err,raw)=>{
    try{
      if(err)throw err
@@ -24,8 +42,11 @@ module.exports=function artwork(pid){
      if(img.isEmpty())return resolve(null)
      if(img.getSize().width>720)img=img.resize({width:720,quality:'best'})
      const url='data:image/jpeg;base64,'+img.toJPEG(89).toString('base64')
-     if(cache.size>=10)cache.delete(cache.keys().next().value)
-     cache.set(pid,url)
+     if(url.length<=budget){
+       while(cache.size>=32||size+url.length>budget)evict(cache.keys().next().value)
+       cache.set(pid,{url,expires:Date.now()+30*60*1000})
+       size+=url.length
+     }
      console.info('[MacMusic] local artwork',img.getSize().width,url.length)
      resolve(url)
    }catch(e){console.warn('[MacMusic] missing artwork',e.code);resolve(null)}

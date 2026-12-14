@@ -237,3 +237,131 @@ test('a point request keeps ownership and never becomes automatic follow',async(
  assert.equal(r.current.follow,false)
  assert.deepEqual(events,['library','play'])
 })
+
+const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path')
+function snippet(file,expr,ctx={}){
+  return vm.runInNewContext(fs.readFileSync(path.join(__dirname,file),'utf8')+'\n'+expr,ctx)
+}
+const song={sourceRef:{providerId:'appleMusic',providerData:{macFollow:true}}}
+function renderer(){
+  const window=new EventTarget()
+  const js=snippet('renderer.js','({macDelay,macSkipCachedSong,macMayRestore})',{window,CustomEvent,setTimeout,clearTimeout})
+  return {...js,window,send:detail=>window.dispatchEvent(new CustomEvent('folia-mac-settings',{detail}))}
+}
+test('startup shields a follow session, preserves regular cached songs and respects disabled recovery',async()=>{
+ const {window,send,macSkipCachedSong:skip}=renderer()
+ let probes=0
+ window.addEventListener('folia-mac-ready',()=>probes++)
+ assert.equal(await skip({}),false)
+ const pending=skip(song)
+ send({enabled:true,autoReconnect:false})
+ assert.equal(await pending,false)
+ assert.equal(probes,0)
+ send({enabled:true,autoReconnect:true})
+ assert.equal(await skip(song),true)
+ assert.equal(probes,2)
+ send({enabled:false,autoReconnect:true})
+ assert.equal(await skip(song),false)
+ send({enabled:true,autoReconnect:true,following:false})
+ assert.equal(await skip(song),false)
+})
+test('poll less only for stable native playback and retain precise transition checks',()=>{
+ const {macDelay:delay}=renderer()
+ const active={song,announced:true,playing:true,durationSec:200,clock:{read:()=>100}}
+ assert.equal(delay(500,active,false),900)
+ assert.equal(delay(500,active,true),1600)
+ assert.equal(delay(500,{...active,playing:false}),2200)
+ for(const change of [{song:{}},{announced:false},{seekPending:true},{durationSec:110},{starting:true},{durationSec:null}]){
+   assert.equal(delay(500,{...active,...change},true),500)
+ }
+ assert.equal(delay(2000,active,true),2000)
+})
+test('JXA skips metadata on a stable PID, refreshes it on change and rejects mid-read switches',()=>{
+ let pid=one.pid,reads=0,flip=false
+ const m={running:()=>true,playerState:()=>one.state,playerPosition:()=>{if(flip)pid=two.pid;return 8},
+   currentTrack:{persistentID:()=>pid,name:()=>{reads++;return 'New'},artist:()=>'',album:()=>'',duration:()=>90}}
+ const run=snippet('music.js','run',{Application:()=>m})
+ const get=()=>JSON.parse(run([JSON.stringify({op:'status',knownPid:one.pid})]))
+ assert.deepEqual(get(),{state:'playing',pid:one.pid,positionMs:8000})
+ assert.equal(reads,0)
+ flip=true
+ assert.equal(get().state,'changing')
+ assert.equal(get().title,'New')
+ assert.equal(reads,1)
+})
+test('compact samples preserve duration, title and complete retry payloads',async()=>{
+ let time=0
+ const r=createRouter({},async p=>p.knownPid?{pid:one.pid,state:'playing',positionMs:7200}:one,()=>{},()=>time)
+ await r.start({op:'status'})
+ time+=7500
+ assert.equal((await r.request('playbackStatus')).data.macChange.title,one.title)
+ await r.request('playSong',{catalogId:'1',mac:{...one,follow:true,adopting:true}})
+ const {data}=await r.request('playbackStatus')
+ assert.equal(data.positionMs,7200)
+ assert.equal(data.durationMs,one.durationMs)
+ assert.equal(r.current.title,one.title)
+})
+test('artwork coalesces reads, refreshes expired data and bounds the LRU',async()=>{
+ let reads=0,time=0
+ const deps={'node:child_process':{execFile:(bin,args,opts,cb)=>{reads++;setImmediate(cb,null,'«data JPEGabcd»')}},
+   electron:{nativeImage:{createFromBuffer:()=>({isEmpty:()=>false,getSize:()=>({width:200}),toJPEG:()=>Buffer.alloc(100)})}}}
+ const {get,cache}=snippet('artwork.cjs','({get:module.exports,cache})',{module:{},require:id=>deps[id],Date:{now:()=>time},Buffer,console:{info(){}}})
+ assert.equal(get('bad'),null)
+ const a=get(one.pid)
+ assert.equal(a,get(one.pid))
+ assert.equal(await a,get(one.pid))
+ assert.equal(reads,1)
+ for(let i=0;i<31;i++)await get(String(i).padStart(16,'0'))
+ await get(one.pid)
+ await get(two.pid)
+ assert.equal(cache.size,32)
+ assert.equal(cache.has(one.pid),true)
+ assert.equal(cache.has('0000000000000000'),false)
+ time=1800001
+ await get(one.pid)
+ assert.equal(reads,34)
+})
+const catalog={id:'23',title:'One',album:{name:'X'},durationMs:100500,artists:[{name:'A'}],data:{resourceType:'songs'}}
+test('lyric matching supports collaborators but avoids uncertain recordings',()=>{
+ const select=snippet('follow.js','chooseMacSong')
+ const duet={...catalog,artists:[{name:'B'},{name:'A'}]}
+ assert.equal(select({...one,artist:'A & B'},[duet,catalog]),duet)
+ assert.equal(select(one,[duet]),null)
+ assert.equal(select(one,[catalog,{...catalog,id:'25'}]),null)
+ assert.equal(select(one,[{...catalog,durationMs:90000}]),null)
+ assert.equal(select(one,[catalog,{...catalog,album:{name:'Live'}}]),catalog)
+})
+test('catalog requests coalesce and cache only successful matches',async()=>{
+ let calls=0
+ const find=snippet('follow.js','findMacSong',{setTimeout,clearTimeout,searchAppleMusic:async()=>({items:++calls===1?[]:[catalog]})})
+ assert.equal(await find(one),null)
+ await Promise.all([find(one),find(one)])
+ assert.equal(await find(one),catalog)
+ assert.equal(calls,2)
+ await find({...one,album:'other'})
+ assert.equal(calls,3)
+})
+test('late lyrics are discarded and duplicate requests share one lookup per track',async()=>{
+ let resolve,calls=0
+ const read=snippet('follow.js','({followMacTrack,macLyrics})',{window:new EventTarget(),CustomEvent,setTimeout,clearTimeout,
+   host:()=>({call:async()=>null}),searchAppleMusic:async()=>({items:[catalog]}),
+   getAppleMusicTtml:()=>new Promise(r=>{resolve=r;calls++})})
+ const local={id:'i.Mac'+one.pid,data:{macPid:one.pid,macFollow:true}}
+ await read.followMacTrack(one,true)
+ const lyrics=Promise.all([read.macLyrics(local),read.macLyrics(local)])
+ await new Promise(r=>setImmediate(r))
+ assert.equal(calls,1)
+ await read.followMacTrack(two,true)
+ resolve('old')
+ assert.deepEqual(await lyrics,[null,null])
+})
+test('only a confirmed cached paused song can be displayed on startup, with no transport commands',async()=>{
+ const {r,set,calls,join}=linkFixture()
+ set({...one,state:'paused'})
+ assert.equal(await r.reconnect(false,()=>true,two.pid),null)
+ const current=await r.reconnect(false,()=>true,one.pid)
+ assert.equal(current.state,'paused')
+ await join(one)
+ assert.equal((await r.request('playbackStatus')).data.isPlaying,false)
+ assert.deepEqual(calls,['status','status','status','status'])
+})
