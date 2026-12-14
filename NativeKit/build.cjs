@@ -17,26 +17,40 @@ c=edit(c,'console.info("[AppleMusic] play started", result);',`if(result?.native
  host().call("macArt",pid).then(cover=>{if(cover&&playback===attempt)window.dispatchEvent(new CustomEvent("folia-mac-art",{detail:{id:song.id,cover}}))}).catch(()=>{})
 }
 console.info("[AppleMusic] play started", result);`)
-c=edit(c,'function activate(folium) {',kit('follow.js')+'\nfunction activate(folium) {\n folium.rpc.on("macFollow", followMacTrack);window.addEventListener("folia-mac-skip",e=>folium.rpc.call("macSkip",e.detail));')
+c=edit(c,'function activate(folium) {',kit('follow.js')+'\nfunction activate(folium) {\n folium.rpc.on("macFollow", track=>followMacTrack(track));window.addEventListener("folia-mac-skip",e=>folium.rpc.call("macSkip",e.detail));window.addEventListener("folia-mac-probe",reconnectMac);')
+c=edit(c,'await requestAppleMusic("playStation", { stationId });','macEpoch++;await requestAppleMusic("playStation", { stationId });')
 c=edit(c,'result = await requestAppleMusic("playSong", {','if (!song.data?.macFollow) macEpoch++; result = await requestAppleMusic("playSong", { mac:macMetadata(song),')
 c=edit(c,'nextIds: ids','nextIds: ids,macNext: ids.length&&upcoming[0]&&appleMusicPlaybackSongId(upcoming[0])===ids[0]?macMetadata(upcoming[0]):null')
 c=edit(c,'let status = externalStatus(data);',`let status = externalStatus(data);
 if (data.macChange && playback===attempt) {followMacTrack(data.macChange);return {...status,mediaId:attempt?.catalogId||status.mediaId,macWaiting:true}}
 if (data.macFollow && attempt && attempt.catalogId!==status.mediaId) return {...status,mediaId:attempt.catalogId,macWaiting:true};`)
-c=edit(c,'const ttml = await getAppleMusicTtml(song);','if(song.data?.macPid && song.id.startsWith("i.Mac"))return null; const ttml = await getAppleMusicTtml(song);')
+c=edit(c,'const ttml = await getAppleMusicTtml(song);','const ttml = await macLyrics(song);')
+c=edit(c,'platform: platformOf()\n\t}));','platform: platformOf()\n\t}));\n window.dispatchEvent(new CustomEvent("folia-mac-ready"));')
 out(mod+'client.mjs',c)
 const archive=read('app.asar','258f4110e2f5aa08829d256dffdb8ae1b63411cd79be908235d0e3d3429a66f6')
 const h=JSON.parse(archive.toString('utf8',16,16+archive.readUInt32LE(12))),base=8+archive.readUInt32LE(4)
 const entry=h.files.dist.files.assets.files['bootstrap-CzRtvGi7.js'],off=Number(entry.offset)
 let b=archive.toString('utf8',base+off,base+off+entry.size)
 b=edit(b,'Ce.current={handleNextTrack:xe,playSong:de};',`Ce.current={handleNextTrack:xe,playSong:de};
-(0,Z.useEffect)(()=>{if(e)return;const receive=ev=>{const song=ev.detail;
+(0,Z.useEffect)(()=>{if(e)return;
+const recoverable=()=>{
+ const st=J.getState(),ref=st.currentSong?.sourceRef
+ if(st.isFmMode||st.isLoadingToPlay||(st.currentSong&&ref?.providerId!=='appleMusic'))return null
+ const restored=ref?.providerData?.macFollow===true
+ if(!restored&&(st.playerState===G.PLAYING||kJ()&&dJ))return null
+ return {restored,attached:!!(restored&&kJ()&&dJ?.announced&&!dJ.handedOver)}
+};
+const probe=()=>{const detail=recoverable();if(detail)window.dispatchEvent(new CustomEvent('folia-mac-probe',{detail}))};
+const first=setTimeout(probe,120),retry=setTimeout(probe,1100),timer=setInterval(probe,3500);
+window.addEventListener('folia-mac-ready',probe);
+const receive=ev=>{const {item:song,automatic}=ev.detail;
+if(automatic&&!recoverable())return;
 if(song?.sourceRef?.providerId!=='appleMusic'||!song.sourceRef.providerData?.macFollow)return;
-console.info('[MacMusic] player handoff');Ce.current.playSong(song,[song],false,{shouldNavigateToPlayer:true})};
-const art=ev=>{let {id,cover}=ev.detail; if(!cover?.startsWith('data:image/jpeg;base64,'))return;
-const update=()=>{const st=J.getState(),ref=st.currentSong?.sourceRef;if(ref?.providerId==='appleMusic'&&ref.mediaId===id&&kJ())st.setCachedCoverUrl(cover)};
-update();setTimeout(update,650)};
-window.addEventListener('folia-mac-art',art);window.addEventListener('folia-mac-track',receive);return ()=>{window.removeEventListener('folia-mac-track',receive);window.removeEventListener('folia-mac-art',art)}},[e]);`)
+console.info('[MacMusic] player handoff');Ce.current.playSong(song,[song],false,{shouldNavigateToPlayer:!automatic})};
+const art=ev=>{let {id,pid,cover}=ev.detail; if(!cover?.startsWith('data:image/jpeg;base64,')&&!(pid&&/^https:\\/\\/([a-z0-9-]+\\.)+mzstatic\\.com\\//i.test(cover)))return;
+const update=()=>{const st=J.getState(),ref=st.currentSong?.sourceRef;if(ref?.providerId==='appleMusic'&&ref.mediaId===id&&(!pid||ref.providerData?.macPid===pid)&&kJ())st.setCachedCoverUrl(cover)};
+update();setTimeout(update,650);setTimeout(update,1900)};
+window.addEventListener('folia-mac-art',art);window.addEventListener('folia-mac-track',receive);return ()=>{clearTimeout(first);clearTimeout(retry);clearInterval(timer);window.removeEventListener('folia-mac-ready',probe);window.removeEventListener('folia-mac-track',receive);window.removeEventListener('folia-mac-art',art)}},[e]);`)
 b=edit(b,'KJ=(e,t)=>{if(!dJ||dJ.handedOver)return;', 'KJ=(e,t)=>{if(!dJ||dJ.handedOver||e.macWaiting)return;')
 b=edit(b,'if(!I&&!n?.fromSong||L.length===0)',"if(I?.sourceRef?.providerData?.macFollow&&kJ()&&!n?.fromSong){window.dispatchEvent(new CustomEvent('folia-mac-skip',{detail:'next'}));return}if(!I&&!n?.fromSong||L.length===0)")
 b=edit(b,'if(e||!I||L.length===0)return;let n=E?.()??null;', "if(e||!I||L.length===0)return;if(I.sourceRef?.providerData?.macFollow&&kJ()){window.dispatchEvent(new CustomEvent('folia-mac-skip',{detail:'previous'}));return}let n=E?.()??null;")

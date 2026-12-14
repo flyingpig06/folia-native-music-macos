@@ -22,6 +22,20 @@ function run(argv) {
   }
   function processCommand(){
     if(a.op==="status")return status()
+    if(a.op==="diagnose"){
+      if(!m.running())return {state:"closed"}
+      return {state:m.playerState(),airplay:m.airplayEnabled(),shuffle:m.shuffleEnabled(),repeat:m.songRepeat()}
+    }
+    if(a.op==="repeat"){
+      if(!m.running()||!["off","all"].includes(a.mode))throw Error("请先打开「音乐」。")
+      m.songRepeat=a.mode
+      // Music updates its transport controls asynchronously.
+      for(let i=0;i<15;i++){
+        delay(.1)
+        if(m.songRepeat()===a.mode)return {repeat:a.mode}
+      }
+      throw Error("未能确认循环设置，请在「音乐」里检查。")
+    }
     if(a.op==="library"){
       const t=m.libraryPlaylists[0].tracks
       const pid=t.persistentID(), title=t.name(), artist=t.artist(),album=t.album(),duration=t.duration()
@@ -41,7 +55,9 @@ function run(argv) {
     if(a.op==="play"){
       const p=m.libraryPlaylists[0].tracks,i=p.persistentID().indexOf(a.pid)
       if(i===-1||p[i].persistentID()!==a.pid)throw Error("Missing song")
-      m.play(p[i],{once:false})
+      // The Folia queue owns single requests. Only playlist playback owns
+      // a continuous Music queue, including native transitions.
+      m.play(p[i],{once:true})
       const s=waitForTrack(a.pid)
       if(s.pid!==a.pid)throw Error("Wrong song")
       if(a.seconds>0)m.playerPosition=Math.min(s.durationMs/1000,a.seconds)
