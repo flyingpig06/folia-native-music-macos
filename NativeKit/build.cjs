@@ -1,14 +1,26 @@
 const fs=require('fs'),path=require('path'),crypto=require('crypto'),{execFileSync}=require('child_process')
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex')
 const root=path.resolve(__dirname,'../Folia Native.app/Contents'),orig='/Applications/Folia.app/Contents/Resources/',mod='builtin-mods/appleMusic/'
-if(!fs.existsSync(root))execFileSync('cp',['-cR','/Applications/Folia.app',path.dirname(root)])
 function read(name,hash){let b=fs.readFileSync(orig+name);if(sha(b)!==hash)throw Error('Unsupported Folia version '+name);return b}
 function edit(s,k,v){if(s.split(k).length!==2)throw Error('Patch mismatch '+k);return s.replace(k,()=>v)}
-const out=(name,s)=>fs.writeFileSync(root+'/Resources/'+name,s)
+const pending=new Map()
+const out=(name,s)=>pending.set(name,s)
 const kit=n=>fs.readFileSync(path.join(__dirname,n),'utf8')
-for(const file of ['menu.cjs','router.cjs','music.js','artwork.cjs'])out(mod+file,kit(file))
+for(const file of ['menu.cjs','router.cjs','music.js','artwork.cjs','queue.cjs'])out(mod+file,kit(file))
 let main=read(mod+'index.cjs','cae752a616e1fd26ef2d4c4ec9acdedd6ad03811e6661b5486bb163046b59c91').toString()
 main=edit(main,'api.rpc.handle("request", (operation, params) => client.request(String(operation), params && typeof params === "object" ? params : {}));','require("./menu.cjs")(api,client);')
+// Reuse Music's existing session. Only retry missing timed lyrics, never auth failures.
+main=edit(main,'const result = request.operation === "personalFm" ? await readPersonalStation(call, store) : await call(path, options);',
+`let result = request.operation === "personalFm" ? await readPersonalStation(call, store) : await call(path, options);
+      if(request.operation==="lyrics" && (Number(result?.status)===404 ||
+        (Number(result?.status)===200 && (typeof result?.data?.data?.[0]?.attributes?.ttml!=="string" || !result.data.data[0].attributes.ttml.trim())))){
+        try{
+          const fallback=await call(base+"/songs/"+encodeURIComponent(p.songId)+"/lyrics",options);
+          const text=fallback?.data?.data?.[0]?.attributes?.ttml;
+          if(Number(fallback?.status)===200 && !fallback?.data?.errors?.length &&
+             typeof text==="string" && text.trim() && text.length<=2097152)result=fallback;
+        }catch{}
+      }`)
 out(mod+'index.cjs',main)
 let c=read(mod+'client.mjs','453edaec13be4d570927cb20a92df0701070051621614fb6e110c3fcf7f2ae62').toString()
 c=edit(c,'if (song.data?.playbackAvailable === false) return false;', 'if (song.data?.playbackAvailable === false && song.data?.resourceType !== "library-songs") return false;')
@@ -31,7 +43,20 @@ const archive=read('app.asar','258f4110e2f5aa08829d256dffdb8ae1b63411cd79be90823
 const h=JSON.parse(archive.toString('utf8',16,16+archive.readUInt32LE(12))),base=8+archive.readUInt32LE(4)
 const entry=h.files.dist.files.assets.files['bootstrap-CzRtvGi7.js'],off=Number(entry.offset)
 let b=archive.toString('utf8',base+off,base+off+entry.size)
-b=edit(b,'var cJ=500,',kit('renderer.js')+'\nvar cJ=500,')
+b=edit(b,'var cJ=500,',kit('renderer.js')+'\n'+kit('queue-panel.js')+'\nvar cJ=500,')
+const shortcutMatch=b.match(/load:\(\)=>l\(\(\)=>import\(`\.\/QueueSurfaceView-[^)]*\),[^;]+?import\.meta\.url\)/)
+if(!shortcutMatch)throw Error('Patch mismatch QueueSurfaceView')
+const shortcut=shortcutMatch[0]
+b=edit(b,shortcut,shortcut+'.then(macQueueSurface)')
+b=edit(b,'buildMatches:({context:e,query:t})=>Ope(Cb(e,t),t,e)','buildMatches:({context:e,query:t})=>e.shared.currentSong?.sourceRef?.providerData?.macFollow?[]:Ope(Cb(e,t),t,e)')
+b=edit(b,'let i=Cb(e,t),[a]=i.suggestions;', 'if(e.shared.currentSong?.sourceRef?.providerData?.macFollow)return null;let i=Cb(e,t),[a]=i.suggestions;')
+b=edit(b,'(0,X.jsx)(sLe,{playQueue:Oe,currentSong:f,',"(0,X.jsx)(f?.sourceRef?.providerId==='appleMusic'&&f.sourceRef.providerData?.macFollow?MacQueue:sLe,{playQueue:Oe,currentSong:f,")
+// Both sizes of the bottom bar use YK. Supply native titles before its
+// hover animation and tooltip read the single-song transport queue.
+b=edit(b,'let{displayTitle:p,previewTitle:m,shownPreview:h,enterSeq:g,slide:_,enterZone:v,leaveZone:y,beginSwitch:b}=iYe(',
+  'const macNav=useMacQueueTitles(n,r);n=macNav.prev;r=macNav.next;let{displayTitle:p,previewTitle:m,shownPreview:h,enterSeq:g,slide:_,enterZone:v,leaveZone:y,beginSwitch:b}=iYe(')
+b=edit(b,'className:`group/title relative min-w-0 select-none px-1`,children:', 'className:`group/title relative min-w-0 select-none px-1`,onPointerEnter:macNav.check,children:')
+b=edit(b,'canPrev:e.prev.canGo&&!E,canNext:e.next.canGo&&!E,', 'canPrev:(e.prev.canGo||!!(b?.sourceRef?.providerData?.macFollow&&!re))&&!E,canNext:(e.next.canGo||!!(b?.sourceRef?.providerData?.macFollow&&!re))&&!E,')
 b=edit(b,'(0,X.jsx)(AWe,{option:yW.outputDevice,onDeviceChange:a})','(0,X.jsx)(MacMusicSettings,{}),(0,X.jsx)(AWe,{option:yW.outputDevice,onDeviceChange:a})')
 b=edit(b,'if(!m)return;let g=ap(m);','if(!m||m.sourceRef?.providerData?.macFollow&&await macSkipCachedSong(m))return;let g=ap(m);')
 b=edit(b,'pJ=setTimeout(()=>{pJ=null,yZe()},e)','pJ=setTimeout(()=>{pJ=null,yZe()},macDelay(e,dJ,document.hidden))')
@@ -50,7 +75,7 @@ window.addEventListener('folia-mac-ready',probe);
 const receive=ev=>{const {item:song,automatic}=ev.detail;
 if(automatic&&!recoverable())return;
 if(song?.sourceRef?.providerId!=='appleMusic'||!song.sourceRef.providerData?.macFollow)return;
-macCachedFollow=false;console.info('[MacMusic] player handoff');Ce.current.playSong(song,[song],false,{shouldNavigateToPlayer:!automatic})};
+macQueueStore.adopt(ev.detail.nativeTrack);macCachedFollow=false;console.info('[MacMusic] player handoff');Ce.current.playSong(song,[song],false,{shouldNavigateToPlayer:!automatic})};
 const art=ev=>{let {id,pid,cover}=ev.detail; if(!cover?.startsWith('data:image/jpeg;base64,')&&!(pid&&/^https:\\/\\/([a-z0-9-]+\\.)+mzstatic\\.com\\//i.test(cover)))return;
 const update=()=>{const st=J.getState(),ref=st.currentSong?.sourceRef;if(ref?.providerId==='appleMusic'&&ref.mediaId===id&&(!pid||ref.providerData?.macPid===pid)&&kJ()&&st.cachedCoverUrl!==cover)st.setCachedCoverUrl(cover)};
 update();setTimeout(update,650);setTimeout(update,1900)};
@@ -66,6 +91,14 @@ if(entry.integrity){let i=entry.integrity;i.hash=sha(buf);i.blocks=[];for(let j=
 const json=Buffer.from(JSON.stringify(h)),n=Math.ceil(json.length/4)*4,head=Buffer.alloc(n+16)
 ;[4,n+8,n+4,json.length].forEach((v,i)=>head.writeUInt32LE(v,4*i));json.copy(head,16)
 out('app.asar',Buffer.concat([head,data]))
+// No destination writes until all source hashes, injection points and compilation pass.
+const scratch=fs.mkdtempSync(path.join(path.dirname(__dirname),'.native-build-'))
+try{
+  execFileSync('/usr/bin/clang',['-O2','-fobjc-arc','-fobjc-arc-exceptions','-framework','Cocoa','-framework','ApplicationServices','-bundle','-undefined','dynamic_lookup','-I'+path.resolve(process.execPath,'../../include/node'),path.join(__dirname,'queue.m'),'-o',path.join(scratch,'musicqueue.node')])
+  out(mod+'musicqueue.node',fs.readFileSync(path.join(scratch,'musicqueue.node')))
+}finally{fs.rmSync(scratch,{recursive:true,force:true})}
+if(!fs.existsSync(root))execFileSync('cp',['-cR','/Applications/Folia.app',path.dirname(root)])
+for(const [name,bytes] of pending)fs.writeFileSync(root+'/Resources/'+name,bytes)
 for(const [key,value] of [['ElectronAsarIntegrity:Resources/app.asar:hash',sha(json)],['CFBundleDisplayName','Folia Native'],['NSAppleEventsUsageDescription','允许 Folia 控制「音乐」的原生队列并同步曲目与播放进度。']]){
  const plist=root+'/Info.plist',pl='/usr/libexec/PlistBuddy'
  try{execFileSync(pl,['-c','Set :'+key+' '+value,plist],{stdio:'pipe'})}

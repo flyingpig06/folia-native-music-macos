@@ -74,7 +74,9 @@ function run(argv) {
       case "resume": if(s.state==="paused")m.play();break
       case "seek":m.playerPosition=Math.max(0,Math.min(a.seconds,s.durationMs/1000));break
       case "volume":m.soundVolume=Math.max(0,Math.min(100,Math.round(a.volume*100)));break
-      case "next":m.nextTrack();return waitForTrack(null,a.pid)
+      case "next":
+        if(a.deadlineMs!=null&&Date.now()>=a.deadlineMs)return {error:"skipTimeout"}
+        m.nextTrack();return waitForTrack(null,a.pid)
       case "previous":m.previousTrack();return waitForTrack(null,a.pid)
       default:throw Error("Unknown operation")
     }
