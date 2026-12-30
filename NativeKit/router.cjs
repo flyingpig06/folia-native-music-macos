@@ -61,8 +61,12 @@ function createRouter(web,run=music,changed=()=>{},now=Date.now){
   }
   async function start(args){
     return serial(async()=>{
+      const expired=()=>args.op==='next'&&args.deadlineMs!=null&&now()>=args.deadlineMs
+      if(expired())return {error:'skipTimeout'}
       if(args.op!=='status')await silence()
+      if(expired())return {error:'skipTimeout'}
       const s=await run(args)
+      if(args.op==='next'&&s.error==='skipTimeout')return s
       if(!s.pid)throw Error('请先在「音乐」中播放歌曲，再接管播放。')
       if(args.op==='status')await silence()
       enabled=true

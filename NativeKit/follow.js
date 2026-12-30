@@ -11,6 +11,12 @@ async function reconnectMac(event){
   }finally{macChecking=false}
 }
 function installMacSettings(folium){
+  window.addEventListener('folia-mac-queue',async event=>{
+  const {request,id}=event.detail||{}
+  let result
+  try{result=await folium.rpc.call('macQueue',request)}catch{result={error:'offline'}}
+  window.dispatchEvent(new CustomEvent('folia-mac-queue-result',{detail:{id,result}}))
+})
   const notify=detail=>window.dispatchEvent(new CustomEvent('folia-mac-settings',{detail}))
   let seq=0
   folium.rpc.on('macSettings',settings=>{seq++;notify(settings)})
@@ -40,6 +46,21 @@ function chooseMacSong(track,items){
   const isrc=choices[0]?.data?.isrc
   return isrc&&choices.every(s=>s.data?.isrc===isrc)?choices[0]:null
 }
+// A storefront can return a translated title, artist and album. Require two
+// independent searches to agree on one recording at near-identical duration.
+function localizedMacSong(track,first,second){
+  if(!track.album||!track.artist||!track.title||!track.durationMs)return null
+  const unique=list=>{
+    const hits=list.filter(s=>s.data?.resourceType==='songs'&&s.id&&Math.abs(s.durationMs-track.durationMs)<900)
+    if(hits.length!==1||hits[0]!==list[0])return null
+    return hits[0]
+  }
+  const a=unique(first),b=unique(second)
+  if(!a||a.id!==b?.id)return null
+  const han=s=>/\p{Script=Han}/u.test(s)
+  if(han(track.title)===han(a.title)&&han(track.artist)===han(a.artists?.[0]?.name))return null
+  return {...a,title:track.title,artists:[{id:'',name:track.artist}],album:{...a.album,name:track.album}}
+}
 async function findMacSong(track){
   const key=JSON.stringify([track.pid,track.title,track.artist,track.album,track.durationMs])
   const hit=macMatches.get(key)
@@ -52,8 +73,13 @@ async function findMacSong(track){
   const job=(async()=>{
     let timer
     try{
-      const page=await Promise.race([searchAppleMusic(track.title+' '+track.artist,20,0),new Promise(r=>{timer=setTimeout(r,1800)})])
-      const song=chooseMacSong(track,page?.items||[])
+      const page=await Promise.race([searchAppleMusic(track.title+' '+track.artist,25,0),new Promise(r=>{timer=setTimeout(r,6000)})])
+      let song=chooseMacSong(track,page?.items||[])
+      if(!song&&track.album&&macLookup?.pid===track.pid){
+        clearTimeout(timer)
+        const second=await Promise.race([searchAppleMusic(track.title+' '+track.artist+' '+track.album,25,0),new Promise(r=>{timer=setTimeout(r,3500)})])
+        song=chooseMacSong(track,second?.items||[])||localizedMacSong(track,page?.items||[],second?.items||[])
+      }
       if(song){
         if(macMatches.size>=48)macMatches.delete(macMatches.keys().next().value)
         macMatches.set(key,{song,until:Date.now()+15*60*1000})
@@ -83,12 +109,16 @@ async function followMacTrack(track,automatic=false){
   const local={id:'i.Mac'+track.pid,title:track.title,artists:[{id:'',name:track.artist}],album:{id:'',name:track.album},durationMs:track.durationMs,data:{resourceType:'library-songs'}}
   const lookup={epoch,pid:track.pid,result:Promise.resolve().then(()=>findMacSong(track))}
   macLookup=lookup
-  const match=automatic?null:await lookup.result
+  // Never hold up the handoff for a slow catalogue. The lyric provider can still
+  // use the in-flight lookup after the local song has already been published.
+  let timer
+  const match=automatic?null:await Promise.race([lookup.result,new Promise(r=>{timer=setTimeout(r,450)})])
+  if(timer)clearTimeout(timer)
   if(epoch!==macEpoch)return
   const song=match&&isAppleMusicSongPlayable(match)?match:local
   const ref={kind:'online',providerId:'appleMusic',mediaId:song.id,providerData:{...song.data,macPid:track.pid,macFollow:true}}
   const item={id:song.id,name:song.title,artists:song.artists,album:song.album,durationMs:track.durationMs,sourceRef:ref}
-  window.dispatchEvent(new CustomEvent('folia-mac-track',{detail:{item,automatic}}))
+  window.dispatchEvent(new CustomEvent('folia-mac-track',{detail:{item,automatic,nativeTrack:{pid:track.pid,title:track.title,artist:track.artist,album:track.album}}}))
   host().call('macArt',track.pid).then(async cover=>{
     if(!cover&&song===local)cover=(await lookup.result)?.album?.coverUrl
     if(epoch===macEpoch&&cover)window.dispatchEvent(new CustomEvent('folia-mac-art',{detail:{id:song.id,pid:track.pid,cover}}))
