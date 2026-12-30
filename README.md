@@ -1,5 +1,10 @@
 # Folia Native Music for macOS
 
+> [!IMPORTANT]
+> **本仓库已归档，不再维护。** 请改用 [mac-music-follow](https://github.com/flyingpig06/mac-music-follow)，它是可以直接安装的 Folia 模组，不需要改装应用，已收录进 Awesome-Folia。这里保留早期原型的代码和复测记录，供 [Folia #1475](https://github.com/chthollyphile/folia-major/issues/1475) 的讨论参考。
+>
+> **Archived and no longer maintained.** Use [mac-music-follow](https://github.com/flyingpig06/mac-music-follow) instead, an installable Folia mod that does not require patching the app.
+
 这个非官方原型让 macOS「音乐」负责播放和歌曲过渡，Folia 显示当前专辑图、歌词和进度。原型基于 Apple Silicon 版 Folia 0.8.2，供 [Folia #1475](https://github.com/chthollyphile/folia-major/issues/1475) 讨论与复测。
 
 ## 快速开始
